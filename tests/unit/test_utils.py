@@ -570,6 +570,51 @@ class TestTokenizeAndConcatenate:
             assert "tokens" in row
             assert len(row["tokens"]) == 8
 
+    def test_tokenizer_without_pad_token_is_left_unchanged(self):
+        """Regression test for #1139 recurring on a second call.
+
+        Installing a "<PAD>" token on a tokenizer that has none gives it an id past
+        the model's vocabulary, and the next call read that id back as a native pad.
+        """
+        from datasets import Dataset
+        from transformers import AutoTokenizer
+
+        # A fresh tokenizer: a failure must not leak into the session-wide fixture.
+        tokenizer = AutoTokenizer.from_pretrained("gpt2")
+        assert tokenizer.pad_token is None
+        vocab_size = len(tokenizer)
+        dataset = Dataset.from_dict({"text": ["Hello world"]})
+
+        for _ in range(2):
+            result = utils.tokenize_and_concatenate(
+                dataset, tokenizer, max_length=8, add_bos_token=False, num_proc=None
+            )
+            row = result["tokens"][0]
+            assert len(row) == 8
+            assert int(row.max()) < vocab_size
+            # "Hello world" is two tokens; the rest of the row is EOS padding.
+            assert row[2:].tolist() == [tokenizer.eos_token_id] * 6
+
+        assert tokenizer.pad_token is None
+        assert len(tokenizer) == vocab_size
+
+    def test_native_pad_token_is_used_for_padding(self):
+        """A tokenizer with its own pad token keeps padding with that token."""
+        from datasets import Dataset
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained("gpt2")
+        tokenizer.pad_token = "!"
+        pad_id = tokenizer.pad_token_id
+        assert pad_id != tokenizer.eos_token_id
+        dataset = Dataset.from_dict({"text": ["Hello world"]})
+
+        result = utils.tokenize_and_concatenate(
+            dataset, tokenizer, max_length=8, add_bos_token=False, num_proc=None
+        )
+
+        assert result["tokens"][0][2:].tolist() == [pad_id] * 6
+
 
 def test_tokenize_and_concatenate_no_spurious_sequence_length_warning():
     """Test that tokenize_and_concatenate does not emit the HF 'sequence length longer than maximum' warning."""

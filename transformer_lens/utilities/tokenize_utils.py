@@ -76,6 +76,8 @@ def tokenize_and_concatenate(
         dataset: The dataset to tokenize. Accepts both arrow ``Dataset`` and
             ``IterableDataset`` (e.g. when loaded with ``streaming=True``).
         tokenizer (PreTrainedTokenizerBase): The tokenizer. Must have ``bos_token_id`` and ``eos_token_id``.
+            It is not modified. Text shorter than one row is padded with its pad token, or with
+            EOS when it has none.
         streaming (bool, optional): If True, avoids parallelism. Defaults to False.
         max_length (int, optional): The length of the context window of the sequence. Defaults to 1024.
         column_name (str, optional): The name of the text column in the dataset. Defaults to 'text'.
@@ -92,9 +94,11 @@ def tokenize_and_concatenate(
         type as the input (``Dataset`` or ``IterableDataset``).
     """
     dataset = keep_single_column(dataset, column_name)
-    has_pad_token = tokenizer.pad_token is not None
-    if not has_pad_token:
-        tokenizer.add_special_tokens({"pad_token": "<PAD>"})
+    # Leave the caller's tokenizer alone: an added "<PAD>" gets an id past the model's
+    # vocabulary, and the next call would read it back as a native pad (#1139).
+    padding_id = (
+        tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
+    )
     seq_len = max_length - 1 if add_bos_token else max_length
 
     # Long docs legitimately exceed model_max_length; we slice into rows after.
@@ -130,8 +134,6 @@ def tokenize_and_concatenate(
             num_batches = 1
             tokens = tokens[:seq_len]
             if len(tokens) < seq_len:
-                # Pad with EOS when no native pad token to avoid OOV IDs.
-                padding_id = tokenizer.eos_token_id if not has_pad_token else tokenizer.pad_token_id
                 tokens = np.concatenate(
                     [tokens, np.full(seq_len - len(tokens), padding_id)], axis=0
                 )
